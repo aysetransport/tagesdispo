@@ -658,6 +658,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   const PAT = /(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g;
   // XML-Kopfzeile wird zusammengesetzt: Google Apps Script entfernt die Zeichenfolge "<" + "?" aus ausgelieferten Seiten
   const XMLDECL = '<' + '?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  // JSZip kodiert Strings in 16-KiB-Stücken und zerreißt dabei Emojis (🔘 im Spediformular) an der Grenze -> selbst kodieren
+  const put = (Z, p, s) => Z.file(p, new TextEncoder().encode(s));
+  // Ordner-Einträge aus den Vorlagen weglassen (Word-App/OneDrive melden sonst eine beschädigte Datei)
+  const gen = Z => { for (const p in Z.files) if (Z.files[p].dir) delete Z.files[p]; return Z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }); };
   const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   function render(xml, repl) {
@@ -736,12 +740,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     // Eigene leere Fußzeile für Spediformular-Seiten (sonst erbt Word die Rechnungs-Fußzeile)
     const ns = (await R.file('word/footer1.xml').async('string')).match(/<w:ftr[^>]*>/)[0];
-    R.file('word/footer_empty.xml', XMLDECL + '\n' + ns + '<w:p/></w:ftr>');
+    put(R, 'word/footer_empty.xml', XMLDECL + '\n' + ns + '<w:p/></w:ftr>');
     rels = rels.replace('</Relationships>', '<Relationship Id="rIdEmptyFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer_empty.xml"/></Relationships>');
-    R.file('word/_rels/document.xml.rels', rels);
+    put(R, 'word/_rels/document.xml.rels', rels);
     let ct = await R.file('[Content_Types].xml').async('string');
     ct = ct.replace('</Types>', '<Override PartName="/word/footer_empty.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>');
-    R.file('[Content_Types].xml', ct);
+    put(R, '[Content_Types].xml', ct);
 
     // Styles, die nur im Spediformular existieren, übernehmen (gleichnamige: Rechnungs-Style gewinnt, wie docxcompose)
     let rStyles = await R.file('word/styles.xml').async('string');
@@ -749,7 +753,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const have = new Set([...rStyles.matchAll(/w:styleId="([^"]+)"/g)].map(m => m[1]));
     const extra = (sStyles.match(/<w:style [\s\S]*?<\/w:style>/g) || [])
       .filter(st => !have.has(st.match(/w:styleId="([^"]+)"/)[1]));
-    R.file('word/styles.xml', rStyles.replace('</w:styles>', extra.join('') + '</w:styles>'));
+    put(R, 'word/styles.xml', rStyles.replace('</w:styles>', extra.join('') + '</w:styles>'));
 
     // Nummerierung des Spediformulars: abstractNum übernehmen, je Formular eigene num (Zählung startet neu)
     let rNum = await R.file('word/numbering.xml').async('string');
@@ -799,7 +803,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     const firstNum = rNum.search(/<w:num /);
     rNum = firstNum >= 0 ? rNum.slice(0, firstNum) + absXml + rNum.slice(firstNum) : rNum.replace('</w:numbering>', absXml + '</w:numbering>');
-    R.file('word/numbering.xml', rNum.replace('</w:numbering>', numXml + '</w:numbering>'));
+    put(R, 'word/numbering.xml', rNum.replace('</w:numbering>', numXml + '</w:numbering>'));
 
     const body = stripParaIds(parts.map((p, i) => (i < parts.length - 1 ? embedSect(p.body, p.sect) : p.body)).join(''));
     let x = rPre + body + parts[parts.length - 1].sect + rPost;
@@ -813,9 +817,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     });
     let sid = 500000;
     x = x.replace(/(<w:sdtPr>(?:(?!<\/w:sdtPr>)[\s\S])*?<w:id w:val=")-?\d+(")/g, (m, a, b) => a + (sid++) + b);
-    R.file('word/document.xml', x);
+    put(R, 'word/document.xml', x);
 
-    const bytes = await R.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    const bytes = await gen(R);
     const first = Math.min(...nummern.map(n => n.nr)), last = Math.max(...nummern.map(n => n.nr));
     return {
       bytes, nummern, first, last,
@@ -918,15 +922,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       .replace(/<dataValidations[\s\S]*?<\/dataValidations>/, '')
       .replace('<printOptions', merge + '<printOptions')
       .replace(/fitToHeight="\d+"/, 'fitToHeight="1"'); // immer genau eine Seite
-    Z.file('xl/worksheets/sheet1.xml', sheet);
-    Z.file('xl/styles.xml', styles.replace(xfsM[0], `<cellXfs count="${xfs.length + added.length}">` + xfs.join('') + added.join('') + '</cellXfs>'));
+    put(Z, 'xl/worksheets/sheet1.xml', sheet);
+    put(Z, 'xl/styles.xml', styles.replace(xfsM[0], `<cellXfs count="${xfs.length + added.length}">` + xfs.join('') + added.join('') + '</cellXfs>'));
 
     const table = await Z.file('xl/tables/table1.xml').async('string');
-    Z.file('xl/tables/table1.xml', table.replace(/ref="B2:H\d+"/g, `ref="B2:H${last}"`));
+    put(Z, 'xl/tables/table1.xml', table.replace(/ref="B2:H\d+"/g, `ref="B2:H${last}"`));
     const wb = await Z.file('xl/workbook.xml').async('string');
-    Z.file('xl/workbook.xml', wb.replace(/\$B\$1:\$H\$\d+/, `$B$1:$H$${lastRow}`));
+    put(Z, 'xl/workbook.xml', wb.replace(/\$B\$1:\$H\$\d+/, `$B$1:$H$${lastRow}`));
 
-    const bytes = await Z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    const bytes = await gen(Z);
     return { bytes, filename: `Rollkarte_${FILIALE.replace(/[^\wäöüÄÖÜß-]+/g, '_')}${data.fahrzeug ? '_Fahrzeug' + data.fahrzeug : ''}_${data.datum}.xlsx` };
   }
 
@@ -946,13 +950,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const ws = `${XMLDECL}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${data}</sheetData><autoFilter ref="A3:${last}${Math.max(3, rows.length + 3)}"/><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
     const styles = `${XMLDECL}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE7E3DA"/></patternFill></fill></fills><borders count="2"><border/><border><bottom style="thin"><color rgb="FFBFBAAE"/></bottom></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf/><xf fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1"/><xf borderId="1" applyBorder="1"><alignment vertical="top" wrapText="1"/></xf><xf fontId="2" applyFont="1"/></cellXfs></styleSheet>`;
     const Z = new JSZip();
-    Z.file('[Content_Types].xml', XMLDECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
-    Z.file('_rels/.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
-    Z.file('xl/workbook.xml', `${XMLDECL}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${esc(sheet).slice(0, 31)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${esc(sheet).slice(0, 31)}'!$A$3:$${last}$${Math.max(3, rows.length + 3)}</definedName></definedNames></workbook>`);
-    Z.file('xl/_rels/workbook.xml.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
-    Z.file('xl/worksheets/sheet1.xml', ws);
-    Z.file('xl/styles.xml', styles);
-    return Z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    put(Z, '[Content_Types].xml', XMLDECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+    put(Z, '_rels/.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+    put(Z, 'xl/workbook.xml', `${XMLDECL}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${esc(sheet).slice(0, 31)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${esc(sheet).slice(0, 31)}'!$A$3:$${last}$${Math.max(3, rows.length + 3)}</definedName></definedNames></workbook>`);
+    put(Z, 'xl/_rels/workbook.xml.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+    put(Z, 'xl/worksheets/sheet1.xml', ws);
+    put(Z, 'xl/styles.xml', styles);
+    return gen(Z);
   }
 
   // ---------- Monatsrechnung interne Aufträge an Seats and Sofas GmbH (Vorlage „R 006-2026“) ----------
@@ -987,13 +991,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const B = '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>';
     const styles = `${XMLDECL}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00\\ &quot;€&quot;"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><sz val="9"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="2"><border/>${B}</borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="9"><xf/><xf fontId="1" applyFont="1"/><xf borderId="1" applyBorder="1"/><xf numFmtId="164" borderId="1" applyNumberFormat="1" applyBorder="1"/><xf fontId="1" borderId="1" applyFont="1" applyBorder="1"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="164" fontId="1" applyNumberFormat="1" applyFont="1"/><xf borderId="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right"/></xf><xf fontId="2" applyFont="1"/></cellXfs></styleSheet>`;
     const Z = new JSZip();
-    Z.file('[Content_Types].xml', XMLDECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
-    Z.file('_rels/.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
-    Z.file('xl/workbook.xml', `${XMLDECL}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Rechnung" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Rechnung!$A$1:$F$${L + 11}</definedName></definedNames></workbook>`);
-    Z.file('xl/_rels/workbook.xml.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
-    Z.file('xl/worksheets/sheet1.xml', ws);
-    Z.file('xl/styles.xml', styles);
-    return { bytes: await Z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), netto, mwst, brutto };
+    put(Z, '[Content_Types].xml', XMLDECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+    put(Z, '_rels/.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+    put(Z, 'xl/workbook.xml', `${XMLDECL}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Rechnung" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Rechnung!$A$1:$F$${L + 11}</definedName></definedNames></workbook>`);
+    put(Z, 'xl/_rels/workbook.xml.rels', XMLDECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+    put(Z, 'xl/worksheets/sheet1.xml', ws);
+    put(Z, 'xl/styles.xml', styles);
+    return { bytes: await gen(Z), netto, mwst, brutto };
   }
 
   const api = { PREISE, total, eur, buildDocx, buildXlsx, buildListXlsx, buildInternRechnung };
